@@ -1,0 +1,30 @@
+[
+  {
+    "task_id": "b119b1f_2",
+    "instruction": "Keep going to the next song on Spotify until you reach a song by Lily Moon."
+  },
+  {
+    "task_id": "099174d_1",
+    "instruction": "Place an Amazon order as per my Amazon shopping list note in SimpleNote."
+  },
+  {
+    "task_id": "60d0b5b_1",
+    "instruction": "The last Venmo payment request I sent to Robert was an accident and they approved it. Send them the money back."
+  },
+  {
+    "task_id": "09ac073_1",
+    "instruction": "Archive all my read Gmail threads from inbox/outbox, except the ones that have some priority label or are starred."
+  },
+  {
+    "task_id": "9126bf0_1",
+    "instruction": "Our weekly standup time has changed. Update my phone alarm as per my manager's email about it. I want it to ring 5 minutes before the meeting."
+  },
+  {
+    "task_id": "7bdaf23_1",
+    "instruction": "Download the ticket for my flight to Tokyo this weekend from gmail into the \"~/downloads\" folder of my file system."
+  },
+  {
+    "task_id": "dcb2559_1",
+    "instruction": "My spotify premium membership just expired yesterday. Renew it for the same duration."
+  }
+]

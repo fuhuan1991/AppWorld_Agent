@@ -1,7 +1,8 @@
-"""Run AppWorld tasks sequentially and trace each task in LangSmith."""
+"""Run AppWorld tasks and record each trace locally and in LangSmith."""
 
 import argparse
 import os
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,9 +15,11 @@ from appworld_agent.agent.agent import build_graph
 from appworld_agent.agent.model import DEFAULT_MODEL_CONFIG, read_file_secret
 from appworld_agent.environment.environment import Environment
 from appworld_agent.toolBox.toolbox import Toolbox
+from e2e_test.local_recorder import LocalRecorder
 
 
 TASK_LIST = Path(__file__).with_name("tasks.json")
+RECORDS_ROOT = Path(__file__).resolve().parents[1] / "appworld_agent" / "records"
 
 
 class TaskEntry(BaseModel):
@@ -32,15 +35,25 @@ def load_task_ids(path: Path) -> list[str]:
     return [entry.task_id for entry in entries]
 
 
-def run_task(task_id: str) -> dict:
+def run_task(task_id: str, *, recorder: LocalRecorder) -> dict:
+    recorder.set_stage("environment")
     env = Environment(task_id, os.environ.get("APPWORLD_API_URL", "http://127.0.0.1:9000"))
     try:
+        recorder.set_environment(Path(env.world.output_directory).resolve())
+        instruction = env.get_instruction()
+        recorder.set_stage("model_setup")
         graph = build_graph(toolbox=Toolbox(env))
-        result = graph.invoke({"instruction": env.get_instruction()})
-        return {
+
+        recorder.set_stage("agent")
+        result = graph.invoke({"instruction": instruction})
+
+        recorder.set_stage("evaluation")
+        outcome = {
             "answer": result["messages"][-1].content,
             "evaluation": env.evaluate().to_dict(),
         }
+        recorder.set_stage("cleanup")
+        return outcome
     finally:
         env.close()
 
@@ -71,25 +84,32 @@ def main() -> int:
 
     project = os.environ.get("LANGSMITH_PROJECT", "appworld-agent-e2e")
     # Trace timestamps must use wall time while AppWorld freezes the task clock.
-    freezegun.configure(extend_ignore_list=["langchain_core", "langsmith", "langgraph"])
+    freezegun.configure(extend_ignore_list=[
+        "langchain_core", "langsmith", "langgraph", "e2e_test.local_recorder",
+    ])
     tracer = LangChainTracer(project_name=project)
-    task = RunnableLambda(run_task)
     batch_id = str(uuid4())
     print(f"LangSmith project: {project} | Batch: {batch_id}", flush=True)
     passed = 0
     try:
         for task_id in task_ids:
             trace_id = uuid4()
-            print(f"Running {task_id} | Trace: {trace_id}", flush=True)
+            recorder = None
             try:
+                recorder = LocalRecorder(RECORDS_ROOT, task_id, trace_id, batch_id, project)
+                print(f"Running {task_id} | Trace: {trace_id} | Local: {recorder.directory}", flush=True)
+                task = RunnableLambda(partial(run_task, recorder=recorder))
                 result = task.invoke(task_id, config={
                     "run_name": f"appworld-{task_id}",
                     "run_id": trace_id,
-                    "callbacks": [tracer],
+                    "callbacks": [tracer, recorder],
                     "metadata": {"task_id": task_id, "batch_id": batch_id},
-                    "recursion_limit": 60,
+                    "recursion_limit": 100,
                 })
+                recorder.finish(result)
             except Exception as exc:
+                if recorder is not None:
+                    recorder.fail(exc, stage="task")
                 print(f"ERROR {task_id}: {type(exc).__name__}: {exc}", flush=True)
                 continue
             success = result["evaluation"]["success"]

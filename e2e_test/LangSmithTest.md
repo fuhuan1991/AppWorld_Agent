@@ -52,7 +52,14 @@ In **terminal B**, run the default list with the command below. To use another l
 
 ## Inspect the results
 
-The terminal prints each task's status and trace ID. In LangSmith, open the project printed by the runner (default `appworld-agent-e2e`) and select the task's trace.
+The terminal prints the task's trace ID and local directory under
+`appworld_agent/records/<task_id>/<trace_id>/`. Each invocation creates its own directory.
+
+- Open `run.json` for the answer, AppWorld evaluation, elapsed time, token totals, estimated USD cost and path to the AppWorld output files. The final status is `passed`, `failed` (an evaluation failed), or `error` (execution raised an exception). A run left at `started` has no final result.
+- Open `turns/0001.json` for the initial state. Each numbered file contains that turn's model inputs, original model output, decision, tool request and response, state updates, and any error. The recorder saves progress before the model returns, so an interrupted turn can still be inspected.
+- Cost estimates use provider token counts and the dated rates in [pricing.toml](pricing.toml). An unknown rate or missing billing information produces a JSON `null`. Each call retains the usage details the provider returned.
+
+In LangSmith, open the project printed by the runner (default `appworld-agent-e2e`) and select the matching trace ID.
 
 - **LLM input and output** — Expand an `assessment` node and select `ChatOpenAI`. Inspect **Inputs** for the prompt and **Outputs → tool_calls** for the model's decision.
 - **State changes** — Compare a node's **Outputs** with the next node's **Inputs** to see the updated plan and message history.

@@ -6,3 +6,5 @@ __pycache__/
 AGENTS.md
 CLAUDE.md
 secrets.toml
+/appworld_agent/records/*/
+enhancement_list

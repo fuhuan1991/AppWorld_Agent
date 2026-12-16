@@ -1,0 +1,17 @@
+# USD per million text tokens for standard, synchronous requests.
+[models."gpt-6.2-sol"]
+source = "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+verified_on = "2026-12-13"
+input_usd_per_million = 2.00
+cached_input_usd_per_million = 0.10
+output_usd_per_million = 10.00
+cache_write_30m_usd_per_million = 2.50
+cache_write_12h_usd_per_million = 5.00
+
+[models."gpt-6.2-sol".long_context]
+above_input_tokens = 272000
+input_usd_per_million = 4.00
+cached_input_usd_per_million = 0.20
+output_usd_per_million = 15.00
+cache_write_30m_usd_per_million = 5.00
+cache_write_12h_usd_per_million = 10.00

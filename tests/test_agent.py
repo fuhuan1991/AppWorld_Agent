@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 
 from appworld_agent.agent import agent
-from appworld_agent.agent.assessment import AssessmentError, AssessmentOutput, assessment
+from appworld_agent.agent.assessmentNode import AssessmentError, AssessmentOutput, assessment
 from appworld_agent.agent.model import ModelConfigurationError, load_model
 from appworld_agent.toolBox.toolbox import Toolbox
 

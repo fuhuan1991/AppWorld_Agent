@@ -7,7 +7,7 @@ from langchain_openai import ChatOpenAI
 from langsmith import tracing_context
 
 from appworld_agent.agent.agent import build_graph
-from appworld_agent.agent.assessment import AssessmentError
+from appworld_agent.agent.assessmentNode import AssessmentError
 from appworld_agent.toolBox.toolbox import Toolbox
 from e2e_test.local_recorder import LocalRecorder
 

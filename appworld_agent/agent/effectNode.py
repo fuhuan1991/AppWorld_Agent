@@ -22,6 +22,8 @@ def effect(state: AgentState, *, toolbox: Toolbox) -> dict:
         "get_tool_description": toolbox.get_tool_description,
         "call_tool": toolbox.call_tool,
     }
+    if toolbox.feature_flags.keyword_tool_search:
+        tools["tool_search"] = toolbox.tool_search
 
     try:
         name = call["name"]

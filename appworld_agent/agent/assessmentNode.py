@@ -5,10 +5,11 @@ from uuid import uuid4
 from langchain_core.exceptions import OutputParserException
 from langchain_core.runnables import Runnable
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from pydantic import BaseModel, Extra, Field, ValidationError, constr, validator
+from pydantic import BaseModel, Extra, Field, ValidationError, constr, create_model, validator
 
 from appworld_agent.agent.prompt import ASSESSMENT_PROMPT
 from appworld_agent.agent.state import AgentState, StepStatus
+from appworld_agent.feature_flags import FeatureFlags
 
 
 COMPLETE_TASK_API = "supervisor.complete_task"
@@ -73,14 +74,41 @@ class FinishDecision(OutputModel):
     answer: NonemptyText
 
 
-class AssessmentOutput(OutputModel):
+class ToolQuery(OutputModel):
+    """Find one capability, optionally within a single app."""
+
+    app_name: NonemptyText | None = None
+    keywords: list[NonemptyText] = Field(min_items=1, max_items=12)
+
+
+class ToolSearch(OutputModel):
+    """Search available tools and their parameters for one or more goals."""
+
+    type: Literal["tool_search"]
+    queries: list[ToolQuery] = Field(min_items=1, max_items=8)
+
+
+class _AssessmentBase(OutputModel):
     """Submit the plan revision and exactly one decision for this turn."""
 
     plan_update: list[PlanEntry] | None = Field(
         default=None, min_items=1,
         description="The complete revised plan. Omit when the current plan needs no change.",
     )
-    decision: ListApps | ListTools | DescribeTool | CallTool | FinishDecision
+
+
+def create_assessment_output(flags: FeatureFlags) -> type[_AssessmentBase]:
+    """Expose only enabled decisions under a stable function name."""
+    decisions = ListApps | ListTools | DescribeTool | CallTool | FinishDecision
+    if flags.keyword_tool_search:
+        decisions |= ToolSearch
+
+    return create_model(
+        "AssessmentOutput",
+        __base__=_AssessmentBase,
+        __module__=__name__,
+        decision=(decisions, ...),
+    )
 
 
 def _check_last_exchange(messages: list[AIMessage | ToolMessage]) -> bool:
@@ -111,7 +139,10 @@ def _check_last_exchange(messages: list[AIMessage | ToolMessage]) -> bool:
     return response.status == "success" and parameters.get("status", "success") == "success"
 
 
-def assessment(state: AgentState, *, model: Runnable) -> dict:
+def assessment(
+    state: AgentState, *, model: Runnable, output_type: type[_AssessmentBase],
+    system_prompt: str = ASSESSMENT_PROMPT,
+) -> dict:
     messages = state["messages"]
     reported = _check_last_exchange(messages)
     history = []
@@ -129,7 +160,7 @@ def assessment(state: AgentState, *, model: Runnable) -> dict:
 
     context = {"instruction": state["instruction"], "plan": state.get("plan"), "messages": history}
     prompt = [
-        SystemMessage(content=ASSESSMENT_PROMPT),
+        SystemMessage(content=system_prompt),
         HumanMessage(content=json.dumps(context, ensure_ascii=False)),
     ]
 
@@ -142,7 +173,7 @@ def assessment(state: AgentState, *, model: Runnable) -> dict:
         detail = f"HTTP {status}" if status else type(exc).__name__
         raise AssessmentError(f"Assessment model request failed ({detail}).") from exc
 
-    if not isinstance(output, AssessmentOutput):
+    if not isinstance(output, output_type):
         raise AssessmentError("Invalid assessment output: expected an AssessmentOutput function call.")
 
     update = {}

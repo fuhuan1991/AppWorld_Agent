@@ -1,0 +1,2 @@
+# The runner reads these settings once at the start of each task.
+KEY_WORD_TOOL_SERCH = false

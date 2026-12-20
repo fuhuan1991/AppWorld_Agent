@@ -4,13 +4,39 @@ from typing import Any
 from appworld import AppWorld
 
 from appworld_agent.environment.environment import Environment
+from appworld_agent.feature_flags import FeatureFlags, load_feature_flags
+from appworld_agent.toolBox.tool_search import TextNormalizer, ToolSearchIndex, compact_tool
 
 
 class Toolbox:
     """Discover and call tools in the active AppWorld environment."""
 
-    def __init__(self, environment: Environment) -> None:
+    def __init__(self, environment: Environment, *, feature_flags: FeatureFlags | None = None) -> None:
         self.environment = environment
+        self._feature_flags = load_feature_flags() if feature_flags is None else feature_flags
+        self._search_index = None
+        if self.feature_flags.keyword_tool_search:
+            self._search_index = ToolSearchIndex(environment.world.task.api_docs, TextNormalizer())
+
+    @property
+    def feature_flags(self) -> FeatureFlags:
+        return self._feature_flags
+
+    def tool_search(self, *, queries: list[dict]) -> dict[str, list[dict]]:
+        """Find tools for one or more goals in the active task's catalog."""
+        if self._search_index is None:
+            raise RuntimeError("Keyword tool search is disabled.")
+
+        docs = self.environment.world.task.api_docs
+        if self._search_index.api_docs is not docs:
+            self._search_index = ToolSearchIndex(docs, TextNormalizer())
+
+        names, misses = self._search_index.search(queries)
+        tools = []
+        for name in names:
+            app, api = name.split(".")
+            tools.append(compact_tool(name, docs[app][api]))
+        return {"tools": tools, "misses": misses}
 
     def list_apps(self) -> dict[str, str]:
         """Return the available apps and their descriptions."""

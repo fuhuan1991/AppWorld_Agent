@@ -9,9 +9,12 @@ from langgraph.graph.state import CompiledStateGraph
 from langsmith import Client
 from langsmith.utils import get_env_var, tracing_is_enabled
 
-from appworld_agent.agent.assessmentNode import TASK_COMPLETE_FLAG, AssessmentError, AssessmentOutput, assessment
+from appworld_agent.agent.assessmentNode import (
+    TASK_COMPLETE_FLAG, AssessmentError, assessment, create_assessment_output,
+)
 from appworld_agent.agent.effectNode import effect
 from appworld_agent.agent.model import DEFAULT_MODEL_CONFIG, load_model, read_file_secret
+from appworld_agent.agent.prompt import build_assessment_prompt
 from appworld_agent.agent.state import AgentInput, AgentState
 from appworld_agent.toolBox.toolbox import Toolbox
 
@@ -38,9 +41,15 @@ def build_graph(
 ) -> CompiledStateGraph:
     if model is None:
         model = load_model(config_path)
-    assessment_model = model.with_structured_output(AssessmentOutput, method="function_calling")
+    flags = toolbox.feature_flags
+    assessment_output_type = create_assessment_output(flags)
+    system_prompt = build_assessment_prompt(flags)
+    assessment_model = model.with_structured_output(assessment_output_type, method="function_calling")
+    
     graph = StateGraph(AgentState, input=AgentInput)
-    graph.add_node("assessment", partial(assessment, model=assessment_model))
+    graph.add_node("assessment", partial(
+        assessment, model=assessment_model, output_type=assessment_output_type, system_prompt=system_prompt,
+    ))
     graph.add_node("effect", partial(effect, toolbox=toolbox))
     graph.add_edge(START, "assessment")
     graph.add_conditional_edges("assessment", _after_assessment, ["effect", END])

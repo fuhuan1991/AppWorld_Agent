@@ -1,3 +1,6 @@
+from appworld_agent.feature_flags import FeatureFlags
+
+
 ASSESSMENT_PROMPT = """<task_context>
 You decide the agent's next action in AppWorld, a simulated world where people use everyday
 apps. The instruction field contains the request you are carrying out. In that request,
@@ -32,8 +35,32 @@ omit plan_update.
 
 <completion>
 Once the full request is satisfied, use call_tool to report success through
-supervisor.complete_task. If the request asks a question, include the answer in the API's
-answer argument. After the matching success response, choose finish and provide the
-final answer.
+supervisor.complete_task.
+- For action-only tasks, omit the answer argument entirely. Pass {"status": "success"}.
+- If the user requests an answer, include only the requested value in the answer
+  argument. For a count of 3, pass {"status": "success", "answer": 3}.
+Never put a completion summary in the API's answer argument.
+
+After the matching success response, choose finish. Use finish.answer for the
+final reply to the user, including any summary of actions taken.
 </completion>
 """
+
+TOOL_SEARCH_PROMPT = """
+<tool_search>
+When you need to discover tools, prefer tool_search. Use one query per capability
+needed now or soon. Group related queries in one decision.
+Use English action, object, and parameter keywords. Omit app_name if unsure.
+Reuse known tool details. Do not put credentials or personal data in keywords.
+Call tools with call_tool when you have enough information. Use get_tool_description
+for missing details, or list_apps and list_tools when search misses a capability.
+Search results do not execute actions.
+</tool_search>
+"""
+
+
+def build_assessment_prompt(flags: FeatureFlags) -> str:
+    prompt = ASSESSMENT_PROMPT
+    if flags.keyword_tool_search:
+        prompt += TOOL_SEARCH_PROMPT
+    return prompt

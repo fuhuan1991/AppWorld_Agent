@@ -7,8 +7,10 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 
 from appworld_agent.agent import agent
-from appworld_agent.agent.assessmentNode import AssessmentError, AssessmentOutput, assessment
+from appworld_agent.agent.assessmentNode import AssessmentError, assessment, create_assessment_output
 from appworld_agent.agent.model import ModelConfigurationError, load_model
+from appworld_agent.agent.prompt import ASSESSMENT_PROMPT
+from appworld_agent.feature_flags import FeatureFlags
 from appworld_agent.toolBox.toolbox import Toolbox
 
 
@@ -16,6 +18,13 @@ GOAL = {"goal": "Find Alice's number", "status": "in_progress"}
 INSTRUCTION = "Find Alice's phone number."
 INITIAL = {"instruction": INSTRUCTION, "messages": []}
 DISCOVER = {"type": "list_apps"}
+SEARCH = {
+    "type": "tool_search",
+    "queries": [
+        {"app_name": "phone", "keywords": ["search", "contacts"]},
+        {"keywords": ["show", "profile"]},
+    ],
+}
 REPORT = {
     "type": "call_tool",
     "tool_name": "supervisor.complete_task",
@@ -45,13 +54,16 @@ def fake_model(*responses):
 
 
 def assess(state, model):
-    structured = model.with_structured_output(AssessmentOutput, method="function_calling")
-    return assessment(state, model=structured)
+    output_type = create_assessment_output(FeatureFlags(KEY_WORD_TOOL_SERCH=False))
+    structured = model.with_structured_output(output_type, method="function_calling")
+    return assessment(state, model=structured, output_type=output_type)
 
 
 @pytest.fixture
 def toolbox():
-    return create_autospec(Toolbox, instance=True)
+    tools = create_autospec(Toolbox, instance=True)
+    tools.feature_flags = FeatureFlags(KEY_WORD_TOOL_SERCH=False)
+    return tools
 
 
 def test_graph_updates_plan_then_reports_and_finishes(toolbox):
@@ -84,13 +96,38 @@ def test_graph_updates_plan_then_reports_and_finishes(toolbox):
     assert context["messages"][1]["content"] == "Alice: 123"
 
 
-def test_graph_sends_native_tool_schema(toolbox):
-    model = fake_model(reply(DISCOVER, [GOAL]))
-    updates = agent.build_graph(model, toolbox=toolbox).stream({"instruction": INSTRUCTION})
+def test_action_only_report_keeps_summary_in_finish(toolbox):
+    toolbox.feature_flags = FeatureFlags(KEY_WORD_TOOL_SERCH=True)
+    instruction = "Archive this Gmail thread."
+    archive = {
+        "type": "call_tool", "tool_name": "gmail.mark_thread_archived",
+        "arguments": {"email_thread_id": 14, "access_token": "test-token"},
+    }
+    report = dict(REPORT, arguments={"status": "success"})
+    finish = {"type": "finish", "answer": "I archived the Gmail thread."}
+    plan = [{"goal": instruction, "status": "in_progress"}]
+    model = fake_model(reply(archive, plan), reply(report), reply(finish))
+    toolbox.call_tool.side_effect = ["Thread archived.", "Task marked complete."]
+
+    result = agent.build_graph(model, toolbox=toolbox).invoke({"instruction": instruction})
+
+    assert toolbox.call_tool.call_args == call(
+        tool_name="supervisor.complete_task", arguments={"status": "success"},
+    )
+    assert result["messages"][-1].content == finish["answer"]
+
+
+def first_action(graph):
+    updates = graph.stream({"instruction": INSTRUCTION})
     try:
-        assert next(updates)["assessment"]["messages"][0].tool_calls[0]["name"] == "list_apps"
+        return next(updates)["assessment"]["messages"][0].tool_calls[0]["name"]
     finally:
         updates.close()
+
+
+def test_graph_sends_native_tool_schema(toolbox):
+    model = fake_model(reply(DISCOVER, [GOAL]))
+    assert first_action(agent.build_graph(model, toolbox=toolbox)) == "list_apps"
 
     payload = model.client.create.call_args.kwargs
     assert "response_format" not in payload
@@ -109,6 +146,68 @@ def test_graph_sends_native_tool_schema(toolbox):
         "call_tool": {"type", "tool_name", "arguments"},
         "finish": {"type", "answer"},
     }
+
+
+def test_same_function_name_does_not_allow_a_decision_from_another_schema():
+    disabled = create_assessment_output(FeatureFlags(KEY_WORD_TOOL_SERCH=False))
+    enabled = create_assessment_output(FeatureFlags(KEY_WORD_TOOL_SERCH=True))
+    assert disabled.__name__ == enabled.__name__ == "AssessmentOutput"
+    model = Mock()
+    model.invoke.return_value = enabled(plan_update=[GOAL], decision=SEARCH)
+    with pytest.raises(AssessmentError, match="Invalid assessment output"):
+        assessment(INITIAL, model=model, output_type=disabled)
+
+
+def test_search_is_scoped_to_one_graph_and_dispatches_a_single_batch(toolbox):
+    disabled = agent.build_graph(fake_model(reply(SEARCH, [GOAL])), toolbox=toolbox)
+    enabled = create_autospec(Toolbox, instance=True)
+    enabled.feature_flags = FeatureFlags(KEY_WORD_TOOL_SERCH=True)
+    enabled.tool_search.return_value = {
+        "tools": [{"name": "phone.search_contacts", "required": {"name": "string"}}],
+        "misses": [{"query_index": 1, "reason": "no_match"}],
+    }
+    enabled.call_tool.side_effect = ["Alice: 123", "Task marked complete."]
+    lookup = {"type": "call_tool", "tool_name": "phone.search_contacts", "arguments": {"name": "Alice"}}
+    model = fake_model(reply(SEARCH, [GOAL]), reply(lookup), reply(REPORT), reply(FINISH))
+    result = agent.build_graph(model, toolbox=enabled).invoke({"instruction": INSTRUCTION})
+
+    assert enabled.method_calls == [
+        call.tool_search(queries=[SEARCH["queries"][0], {"app_name": None, "keywords": ["show", "profile"]}]),
+        call.call_tool(tool_name=lookup["tool_name"], arguments=lookup["arguments"]),
+        call.call_tool(tool_name=REPORT["tool_name"], arguments=REPORT["arguments"]),
+    ]
+    assert model.client.create.call_count == 4
+    request, response = result["messages"][:2]
+    search_call, = request.tool_calls
+    assert response.tool_call_id == search_call["id"]
+    assert response.status == "success"
+    assert json.loads(response.content) == enabled.tool_search.return_value
+
+    with pytest.raises(AssessmentError, match="Invalid assessment output"):
+        disabled.invoke({"instruction": INSTRUCTION})
+    rejected, = agent.effect({"messages": [request]}, toolbox=toolbox)["messages"]
+    assert rejected.status == "error"
+    assert rejected.tool_call_id == search_call["id"]
+    assert "Unknown toolbox action" in rejected.content
+    assert toolbox.method_calls == []
+
+
+@pytest.mark.parametrize("queries", [
+    [],
+    [{"keywords": ["login"]}] * 9,
+    [{"keywords": []}],
+    [{"keywords": ["login"] * 13}],
+    [{"keywords": [" "]}],
+    [{"keywords": [1]}],
+    [{"app_name": " ", "keywords": ["login"]}],
+    [{"keywords": ["login"], "limit": 1}],
+])
+def test_invalid_search_rejected_before_dispatch(queries, toolbox):
+    toolbox.feature_flags = FeatureFlags(KEY_WORD_TOOL_SERCH=True)
+    model = fake_model(reply({"type": "tool_search", "queries": queries}, [GOAL]))
+    with pytest.raises(AssessmentError, match="Invalid assessment output"):
+        agent.build_graph(model, toolbox=toolbox).invoke({"instruction": INSTRUCTION})
+    assert toolbox.method_calls == []
 
 
 @pytest.mark.parametrize("decision, arguments", [
@@ -253,16 +352,20 @@ def test_configuration_selects_model_endpoint_key_and_timeout(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("model_name", ["gpt-6.2-sol", "local-model"])
-def test_structured_request_uses_model_specific_defaults(tmp_path, monkeypatch, model_name):
+@pytest.mark.parametrize("search_enabled", [False, True])
+def test_structured_request_uses_model_specific_defaults(tmp_path, monkeypatch, model_name, search_enabled, toolbox):
     path = tmp_path / "model.toml"
     path.write_text(f'[model]\nname="{model_name}"\nbase_url="http://localhost/v1"\n'
                     'api_key_env="LOCAL_TEST_KEY"\ntimeout_seconds=9\n')
     monkeypatch.setenv("LOCAL_TEST_KEY", "test-key")
     model = load_model(path)
+    toolbox.feature_flags = FeatureFlags(KEY_WORD_TOOL_SERCH=search_enabled)
+    decision = SEARCH if search_enabled else DISCOVER
+    response = reply(decision, [GOAL])
     if model_name == "gpt-6.2-sol":
         model.root_client = Mock()
         create = model.root_client.responses.create
-        function = reply(DISCOVER, [GOAL])["choices"][0]["message"]["tool_calls"][0]["function"]
+        function = response["choices"][0]["message"]["tool_calls"][0]["function"]
         item = SimpleNamespace(type="function_call", call_id="test-id", **function)
         create.return_value = SimpleNamespace(
             status="completed", id="test-response", model=model_name, output=[item],
@@ -271,18 +374,41 @@ def test_structured_request_uses_model_specific_defaults(tmp_path, monkeypatch, 
     else:
         model.client = Mock()
         create = model.client.create
-        create.return_value = reply(DISCOVER, [GOAL])
+        create.return_value = response
 
-    assert assess(INITIAL, model)["messages"][0].tool_calls[0]["name"] == "list_apps"
+    assert first_action(agent.build_graph(model, toolbox=toolbox)) == decision["type"]
     payload = create.call_args.kwargs
+    tool, = payload["tools"]
     if model_name == "gpt-6.2-sol":
         assert "n" not in payload and "messages" not in payload
         assert [item["role"] for item in payload["input"]] == ["system", "user"]
         assert payload["tool_choice"]["name"] == "AssessmentOutput"
-        assert payload["tools"][0]["strict"] is False
+        assert tool["strict"] is False
+        function = tool
+        system_prompt = payload["input"][0]["content"]
     else:
         assert payload["n"] == 1
         assert payload["tool_choice"]["function"]["name"] == "AssessmentOutput"
+        function = tool["function"]
+        system_prompt = payload["messages"][0]["content"]
+
+    assert function["name"] == "AssessmentOutput"
+    assert "omit the answer argument entirely" in system_prompt
+    assert "include only the requested value" in system_prompt
+    assert "finish.answer" in system_prompt
+    alternatives = function["parameters"]["properties"]["decision"]["anyOf"]
+    assert len(alternatives) == (6 if search_enabled else 5)
+    if search_enabled:
+        assert system_prompt.startswith(ASSESSMENT_PROMPT)
+        assert "tool_search" in system_prompt
+        search, = [item for item in alternatives if item["properties"]["type"]["enum"] == ["tool_search"]]
+        assert set(search["required"]) == {"type", "queries"}
+        query = search["properties"]["queries"]["items"]
+        assert query["required"] == ["keywords"]
+        assert set(query["properties"]) == {"keywords", "app_name"}
+    else:
+        assert system_prompt == ASSESSMENT_PROMPT
+        assert "tool_search" not in json.dumps(function)
 
 
 def test_invalid_model_config_reports_its_path(tmp_path):

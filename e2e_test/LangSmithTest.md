@@ -25,6 +25,22 @@ In **terminal B**, pass the task ID to the runner.
 .venv/bin/python -m e2e_test.runner b119b1f_2
 ```
 
+### Compare keyword search modes
+
+Manage all feature flags in [feature_flags.toml](../appworld_agent/feature_flags.toml). Keyword search defaults to `false`. The runner ignores the old `KEY_WORD_TOOL_SERCH` environment variable.
+
+```toml
+KEY_WORD_TOOL_SERCH = false
+```
+
+Run the command below in **terminal B**, change the flag to `true`, save the file and run the command again. The runner reads the flags once at the start of each task and shares them with the recorder and toolbox. Changes apply to the next task and leave the current task unchanged. The API server can stay running.
+
+```sh
+.venv/bin/python -m e2e_test.runner 09ac073_1
+```
+
+Each `run.json` records all active settings under `feature_flags`. Check `feature_flags.KEY_WORD_TOOL_SERCH` and compare the evaluation result, turn count and `metrics.input_tokens`. Each `tool_search` decision counts as one turn even when it contains several queries.
+
 ## Run a task list
 
 Edit [tasks.json](tasks.json). Add one object per task, in the order you want to run them.
@@ -53,7 +69,12 @@ In **terminal B**, run the default list with the command below. To use another l
 ## Inspect the results
 
 The terminal prints the task's trace ID and local directory under
-`appworld_agent/records/<task_id>/<trace_id>/`. Each invocation creates its own directory.
+`appworld_agent/records/<batch>/<task_id>/<trace_id>/`. Each task run has its own trace directory.
+
+- `batch0` holds runs with keyword tool search disabled, including runs from before the feature existed.
+- `batch1` holds runs with keyword tool search enabled, even if the agent never calls `tool_search`.
+
+The `batch_id` in `run.json` identifies one runner invocation. Tasks in that invocation share this ID even when the search setting changes between tasks.
 
 - Open `run.json` for the answer, AppWorld evaluation, elapsed time, token totals, estimated USD cost and path to the AppWorld output files. The final status is `passed`, `failed` (an evaluation failed), or `error` (execution raised an exception). A run left at `started` has no final result.
 - Open `turns/0001.json` for the initial state. Each numbered file contains that turn's model inputs, original model output, decision, tool request and response, state updates, and any error. The recorder saves progress before the model returns, so an interrupted turn can still be inspected.

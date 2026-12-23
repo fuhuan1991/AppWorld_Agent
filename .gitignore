@@ -8,3 +8,4 @@ CLAUDE.md
 secrets.toml
 /appworld_agent/records/*/
 enhancement_list
+/e2e_test/datasets/

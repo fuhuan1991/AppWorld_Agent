@@ -23,7 +23,7 @@ def test_nested_run_keeps_wall_time_while_task_clock_is_frozen(monkeypatch, tmp_
         time.sleep(0.02)
         return {"messages": [AIMessage(content="done", additional_kwargs={"task_complete": True})]}
 
-    def run_task(task_id, *, recorder):
+    def run_task(task_id, *, recorder, feature_flags):
         freezer = set_local_date_and_time(simulated)
         try:
             assert datetime.now() == simulated
@@ -51,7 +51,7 @@ def test_nested_run_keeps_wall_time_while_task_clock_is_frozen(monkeypatch, tmp_
     updates = {call.args[0]: call.kwargs for call in client.update_run.call_args_list}
     assert before <= child["start_time"] <= updates[child["id"]]["end_time"] <= after
 
-    run_path, = tmp_path.glob("test-task/*/run.json")
+    run_path, = tmp_path.glob("batch*/test-task/*/run.json")
     run = json.loads(run_path.read_text())
     turn = json.loads((run_path.parent / "turns" / "0001.json").read_text())
     assert run["trace_id"] == str(child["parent_run_id"])

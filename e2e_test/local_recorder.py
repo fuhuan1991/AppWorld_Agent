@@ -15,6 +15,7 @@ from langchain_core.outputs import LLMResult
 from langgraph.constants import TAG_HIDDEN
 
 from appworld_agent.agent.model import DEFAULT_MODEL_CONFIG
+from appworld_agent.feature_flags import FeatureFlags
 from e2e_test.usage import call_metrics, sum_metrics
 
 
@@ -69,11 +70,15 @@ class LocalRecorder(BaseCallbackHandler):
     raise_error = True
     run_inline = True
 
-    def __init__(self, root: Path, task_id: str, trace_id: UUID, batch_id: str, project: str):
+    def __init__(
+        self, root: Path, task_id: str, trace_id: UUID, batch_id: str, project: str, *,
+        feature_flags: FeatureFlags,
+    ):
         if not task_id or task_id in {".", ".."} or Path(task_id).name != task_id:
             raise ValueError("A task ID must be one directory name.")
-        task_root = root / task_id
-        if task_root.resolve().parent != root.resolve():
+        batch_root = root / ("batch1" if feature_flags.keyword_tool_search else "batch0")
+        task_root = batch_root / task_id
+        if batch_root.is_symlink() or task_root.resolve().parent != batch_root.resolve():
             raise ValueError("The task directory must be inside the records directory.")
         self.directory = task_root / str(trace_id)
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -88,7 +93,8 @@ class LocalRecorder(BaseCallbackHandler):
         self._run = {
             "schema_version": 1, "task_id": task_id, "trace_id": str(trace_id),
             "batch_id": str(batch_id), "langsmith_project": project, "model_config": _model_config(),
-            "appworld_output_directory": None, "started_at": _now(), "ended_at": None,
+            "feature_flags": feature_flags.dict(by_alias=True), "appworld_output_directory": None,
+            "started_at": _now(), "ended_at": None,
             "duration_ms": None, "status": "started", "stage": "task", "turn_count": 0, "answer": None,
             "evaluation": None, "metrics": sum_metrics([]), "error": None,
         }

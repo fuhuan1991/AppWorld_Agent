@@ -14,6 +14,7 @@ from pydantic import BaseModel, StrictStr, constr, parse_raw_as
 from appworld_agent.agent.agent import build_graph
 from appworld_agent.agent.model import DEFAULT_MODEL_CONFIG, read_file_secret
 from appworld_agent.environment.environment import Environment
+from appworld_agent.feature_flags import FeatureFlags, load_feature_flags
 from appworld_agent.toolBox.toolbox import Toolbox
 from e2e_test.local_recorder import LocalRecorder
 
@@ -35,14 +36,15 @@ def load_task_ids(path: Path) -> list[str]:
     return [entry.task_id for entry in entries]
 
 
-def run_task(task_id: str, *, recorder: LocalRecorder) -> dict:
+def run_task(task_id: str, *, recorder: LocalRecorder, feature_flags: FeatureFlags) -> dict:
     recorder.set_stage("environment")
     env = Environment(task_id, os.environ.get("APPWORLD_API_URL", "http://127.0.0.1:9000"))
     try:
         recorder.set_environment(Path(env.world.output_directory).resolve())
         instruction = env.get_instruction()
         recorder.set_stage("model_setup")
-        graph = build_graph(toolbox=Toolbox(env))
+        toolbox = Toolbox(env, feature_flags=feature_flags)
+        graph = build_graph(toolbox=toolbox)
 
         recorder.set_stage("agent")
         result = graph.invoke({"instruction": instruction})
@@ -96,9 +98,12 @@ def main() -> int:
             trace_id = uuid4()
             recorder = None
             try:
-                recorder = LocalRecorder(RECORDS_ROOT, task_id, trace_id, batch_id, project)
+                flags = load_feature_flags()
+                recorder = LocalRecorder(
+                    RECORDS_ROOT, task_id, trace_id, batch_id, project, feature_flags=flags,
+                )
                 print(f"Running {task_id} | Trace: {trace_id} | Local: {recorder.directory}", flush=True)
-                task = RunnableLambda(partial(run_task, recorder=recorder))
+                task = RunnableLambda(partial(run_task, recorder=recorder, feature_flags=flags))
                 result = task.invoke(task_id, config={
                     "run_name": f"appworld-{task_id}",
                     "run_id": trace_id,
